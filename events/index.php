@@ -631,7 +631,7 @@ if ($show_regional) {
     $regional_raw = [];
 
     $matchplay_ics = fetch_cached(
-        'https://api.matchplay.events/api/ical/region/dfw',
+        'https://app.matchplay.events/api/ical/region/dfw',
         sys_get_temp_dir() . '/dfwpl_events.regional.ics.json',
         $cache_ttl,
         fn($body) => strpos($body, 'BEGIN:VCALENDAR') !== false
@@ -688,12 +688,13 @@ if ($show_regional) {
         // with X's own row — but a finals night on its own date, like an FPPL season finals, is a
         // real event and stays), the league's own tournaments (the primary feed already has these —
         // matched by id, and by title prefix as a backstop for whenever the calendar entry hasn't
-        // been cross-linked yet), and side tournaments a league event's own writeup already names.
+        // been cross-linked yet — Matchplay sometimes drops the "League", as in "DFW Pinball - 2026
+        // Event 17 - …"), and side tournaments a league event's own writeup already names.
         $candidates = [];
         foreach ($future_regional as $re) {
             if (preg_match('/^.*?\bfinals\s+for\s+(.+)$/i', $re['summary'], $fm)
                 && isset($listed_on_day[strtolower(trim($fm[1])) . '|' . $re['start']->format('Y-m-d')])) continue;
-            if (stripos($re['summary'], 'dfw pinball league') === 0) continue;
+            if (preg_match('/^dfw pinball(?: league\b|\s+-)/i', $re['summary'])) continue;
 
             $ifpa_id = regional_ifpa_id($re);
             if ($ifpa_id && isset($primary_ifpa_ids[$ifpa_id])) continue;
