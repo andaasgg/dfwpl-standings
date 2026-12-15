@@ -1,56 +1,9 @@
 <?php
-$api_url    = 'https://api.ifpapinball.com/rankings/custom/430?start_pos=1&count=250&api_key=55b97a4ccf9b9c4ee2d443b2737574ab';
-$cache_file = sys_get_temp_dir() . '/ifpa_rankings_430.json';
-$cache_ttl  = 3600; // 60 minutes
+require __DIR__ . '/lib/rankings.php';
+require __DIR__ . '/lib/player_status.php';
 
-// Read existing cache
-$cached_data = null;
-$cache_age   = null;
-if (file_exists($cache_file)) {
-    $raw = file_get_contents($cache_file);
-    $obj = $raw ? json_decode($raw, true) : null;
-    if ($obj && isset($obj['timestamp'], $obj['data'])) {
-        $cache_age   = time() - $obj['timestamp'];
-        $cached_data = $obj['data'];
-    }
-}
-
-$data       = null;
-$error      = null;
-$from_cache = false;
-
-if ($cached_data === null || $cache_age > $cache_ttl) {
-    // Fetch fresh data from API
-    $ch = curl_init($api_url);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-    curl_setopt($ch, CURLOPT_HTTPHEADER, ['Accept: application/json']);
-    $response  = curl_exec($ch);
-    $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-
-    if ($response !== false && $http_code === 200) {
-        $fresh = json_decode($response, true);
-        if ($fresh !== null) {
-            $data = $fresh;
-            file_put_contents($cache_file, json_encode(['timestamp' => time(), 'data' => $fresh]));
-        } else {
-            $error = 'Invalid response from IFPA API.';
-        }
-    } else {
-        // API unavailable — fall back to stale cache if we have it
-        if ($cached_data !== null) {
-            $data       = $cached_data;
-            $from_cache = true;
-        } else {
-            $error = "Could not load rankings (HTTP $http_code).";
-        }
-    }
-} else {
-    // Serve from fresh cache
-    $data       = $cached_data;
-    $from_cache = true;
-}
+['data' => $data, 'error' => $error, 'from_cache' => $from_cache, 'cache_age' => $cache_age] = load_rankings();
+$statuses = load_player_statuses();
 
 $players = [];
 $title = 'Custom Rankings';
@@ -71,10 +24,6 @@ if ($data) {
 
     $total = $data['total_count'] ?? count($players);
     $subtitle = $data['description'] ?? "$total ranked players";
-}
-
-function esc(string $s): string {
-    return htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
 }
 ?>
 <!DOCTYPE html>
@@ -355,9 +304,17 @@ function esc(string $s): string {
 
   .medal { font-size: 14px; line-height: 1; }
 
-  .player { min-width: 0; }
+  /* Name, then any registration pill beside it; location underneath */
+  .player {
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, max-content) 1fr;
+    grid-template-areas: "name pill" "meta meta";
+    align-items: center;
+  }
 
   .player-name {
+    grid-area: name;
     font-size: 14px;
     font-weight: 600;
     color: var(--text);
@@ -366,7 +323,41 @@ function esc(string $s): string {
     text-overflow: ellipsis;
   }
 
+  /* Finals registration status, set on the admin page */
+  .status-pill {
+    grid-area: pill;
+    justify-self: start;
+    margin-left: 6px;
+    white-space: nowrap;
+    font-family: 'DM Mono', monospace;
+    font-size: 9.5px;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    line-height: 1;
+    padding: 3px 7px;
+    border-radius: 10px;
+    border: 1px solid;
+  }
+  .status-pill.committed {
+    color: #1f5fa8;
+    background: rgba(31, 95, 168, 0.08);
+    border-color: rgba(31, 95, 168, 0.35);
+  }
+  .status-pill.paid {
+    color: var(--gold);
+    background: rgba(160, 112, 0, 0.08);
+    border-color: rgba(160, 112, 0, 0.35);
+  }
+  .status-pill.committed-paid {
+    color: #fff;
+    background: #2a7a52;
+    border-color: #2a7a52;
+  }
+
   .player-meta {
+    grid-area: meta;
+    min-width: 0;
     font-size: 11px;
     color: var(--muted);
     margin-top: 1px;
@@ -455,6 +446,16 @@ function esc(string $s): string {
     color: var(--muted);
     font-size: 13px;
   }
+
+  /* Phones: narrower number columns so names fit, and the pill moves under the name, before the location */
+  @media (max-width: 520px) {
+    .table-head, .row { grid-template-columns: 40px 1fr 66px 50px; }
+    .player {
+      grid-template-columns: auto minmax(0, 1fr);
+      grid-template-areas: "name name" "pill meta";
+    }
+    .status-pill { margin: 1px 6px 0 0; padding: 2px 6px; font-size: 9px; }
+  }
 </style>
 </head>
 <body>
@@ -498,7 +499,7 @@ function esc(string $s): string {
   <div class="search-wrap">
     <input class="search-input" type="text" placeholder="Search players…" id="search" oninput="filterRows()">
     <button class="qualified-toggle" id="qualified-toggle" onclick="toggleQualified()">
-      <span class="qualified">&#10003;</span> Qualified Only
+      <span class="qualified">&#10003;</span> Qualified &amp; Registered
     </button>
   </div>
 
@@ -517,7 +518,7 @@ function esc(string $s): string {
       <?php else: ?>
         <?php
           $cut_max = 32;
-          $total_qualified = count(array_filter($players, fn($p) => is_numeric($p['event_count'] ?? 0) && $p['event_count'] >= 5));
+          $total_qualified = count(array_filter($players, 'is_qualified'));
           $cut_after = min($cut_max, $total_qualified);
           $qualified_count = 0;
         ?>
@@ -530,7 +531,8 @@ function esc(string $s): string {
           $location = implode(', ', array_filter([$city, $state, $country]));
           $points   = $p['wppr_points'] ?? 0;
           $events   = $p['event_count'] ?? '—';
-          $isQualified = is_numeric($events) && $events >= 5;
+          $isQualified = is_qualified($p);
+          $status   = status_label($statuses[(string)($p['player_id'] ?? '')] ?? null);
           $isTop3   = $pos <= 3;
           $medals   = ['🥇','🥈','🥉'];
           $rankClass = match((int)$pos) { 1 => 'r1', 2 => 'r2', 3 => 'r3', default => '' };
@@ -540,13 +542,16 @@ function esc(string $s): string {
              style="animation-delay:<?= $delay ?>s"
              data-name="<?= esc(strtolower($name)) ?>"
              data-loc="<?= esc(strtolower($location)) ?>"
-             data-qualified="<?= (is_numeric($events) && $events >= 5) ? '1' : '0' ?>">
+             data-qualified="<?= $isQualified ? '1' : '0' ?>">
           <div class="rank">
             <span class="rank-num <?= $rankClass ?>"><?= (int)$pos ?></span>
             <?php if ($isTop3): ?><span class="medal"><?= $medals[$pos - 1] ?></span><?php endif; ?>
           </div>
           <div class="player">
             <div class="player-name"><?= esc($name) ?></div>
+            <?php if ($status): ?>
+              <span class="status-pill <?= strtolower(str_replace('+', '-', $status)) ?>"><?= esc($status) ?></span>
+            <?php endif; ?>
             <?php if ($location): ?><div class="player-meta"><?= esc($location) ?></div><?php endif; ?>
           </div>
           <div class="points"><?= number_format((float)$points, 2) ?></div>
